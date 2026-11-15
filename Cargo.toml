@@ -1,0 +1,53 @@
+[package]
+name = "sentinel-probe-sdk"
+version = "0.1.0-rc.3"
+description = "Sentinel Probe SDK for Rust: Sequence allocator, completeness heartbeat, Event Filter receiver and an OTLP/HTTP protobuf span exporter for OpenTelemetry"
+edition = "2021"
+rust-version = "1.96"
+license = "MPL-2.0"
+authors = ["Emet Labs"]
+repository = "https://github.com/emet-labs/sentinel-probe-rust"
+readme = "README.md"
+keywords = ["sentinel", "opentelemetry", "otlp", "verification", "probe"]
+categories = ["development-tools::debugging"]
+# `src/proto/` is produced by tools/stage-rust-sdk.sh (gitignored in the source
+# repository, committed in the public mirror), so it is listed explicitly.
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE"]
+
+# The SDK is its own workspace root: the public mirror builds it from a bare clone, and the
+# repository's server workspace must not adopt it.
+[workspace]
+
+# The generated OpenTelemetry protobuf comments contain non-Rust code blocks.
+[lib]
+doctest = false
+
+[features]
+default = []
+# Carrier implementations for `http::HeaderMap` (axum, hyper, reqwest, tonic).
+http = ["dep:http"]
+# HTTPS endpoints (rustls). Off by default: Sentinel normally sits on a private network.
+tls = ["ureq/rustls"]
+
+[dependencies]
+prost = "=0.12.6"
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace"] }
+ureq = { version = "=3.4.2", default-features = false }
+tiny_http = "0.12"
+fastrand = "2"
+http = { version = "1", optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"

@@ -1,0 +1,212 @@
+//! Executes the shared `spec_match`, `int128` and `otlp_signal` suites (manifest-v1.json).
+//! The `enforcement_gate` and `decision_wait` suites belong to blocking enforcement, which
+//! the Rust Probe SDK does not implement (see the README, "Non-goals").
+
+mod common;
+
+use sentinel_probe_sdk::model::{
+    EventMatch, ProducerEvent, SourceActivityState, SpecificationFilter, VerdictOutcome,
+};
+use sentinel_probe_sdk::{
+    decode_completeness, decode_inbound_logs, decode_trace_export, encode_completeness, from_i128,
+    selects, to_i128,
+};
+
+#[test]
+fn spec_match_vectors() {
+    let doc = common::suite("spec_match");
+    assert_eq!(doc["format_version"], "1.0.0");
+    for case in doc["cases"].as_array().unwrap() {
+        let filter = &case["specification_filter"];
+        let spec = SpecificationFilter {
+            event_match: filter["event_match"].as_object().map(|m| EventMatch {
+                event_kinds: m["event_kinds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|k| k.as_str().unwrap().to_owned())
+                    .collect(),
+                ..EventMatch::default()
+            }),
+            ..SpecificationFilter::default()
+        };
+        let event = ProducerEvent {
+            kind: case["producer_event"]["kind"].as_str().unwrap().to_owned(),
+            ..ProducerEvent::default()
+        };
+        assert_eq!(
+            selects(&spec, &event),
+            case["expected"].as_bool().unwrap(),
+            "{}",
+            case["id"]
+        );
+    }
+}
+
+#[test]
+fn int128_vectors() {
+    let doc = common::suite("int128");
+    for case in doc["cases"].as_array().unwrap() {
+        let value: i128 = case["value"].as_str().unwrap().parse().unwrap();
+        let wire = from_i128(value);
+        assert_eq!(
+            wire.high.to_string(),
+            case["high"].as_str().unwrap(),
+            "{}",
+            case["id"]
+        );
+        assert_eq!(
+            wire.low.to_string(),
+            case["low"].as_str().unwrap(),
+            "{}",
+            case["id"]
+        );
+        assert_eq!(to_i128(&wire), value, "{}", case["id"]);
+    }
+}
+
+fn golden(path: &str) -> Vec<u8> {
+    let relative = path.strip_prefix("../otlp/").expect("otlp golden path");
+    std::fs::read(common::testdata().join("otlp").join(relative)).unwrap()
+}
+
+#[test]
+fn otlp_signal_vectors() {
+    let doc = common::suite("otlp_signal");
+    assert_eq!(doc["format_version"], "1.1.0");
+    for case in doc["cases"].as_array().unwrap() {
+        let id = case["id"].as_str().unwrap();
+        let body = golden(case["path"].as_str().unwrap());
+        match case["signal"].as_str().unwrap() {
+            "trace" => {
+                let decoded = decode_trace_export(&body);
+                if case["reject"].as_bool() == Some(true) {
+                    assert!(decoded.is_err(), "{id}: golden reject was accepted");
+                    continue;
+                }
+                let events = decoded.unwrap_or_else(|e| panic!("{id}: {e}"));
+                let want = case["events"].as_array().unwrap();
+                assert_eq!(events.len(), want.len(), "{id}");
+                for (event, want) in events.iter().zip(want) {
+                    assert_eq!(event.id, want["id"].as_str().unwrap(), "{id}");
+                    assert_eq!(event.kind, want["kind"].as_str().unwrap(), "{id}");
+                    assert_eq!(
+                        event.sequence_epoch,
+                        common::uint(&want["sequence_epoch"]),
+                        "{id}"
+                    );
+                    assert_eq!(
+                        event.sequence_number,
+                        common::uint(&want["sequence_number"]),
+                        "{id}"
+                    );
+                    let preds: Vec<&str> = want["predecessors"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| p.as_str().unwrap())
+                        .collect();
+                    assert_eq!(event.predecessors, preds, "{id}");
+                }
+            }
+            "completeness" => assert_completeness(id, &body, &case["completeness"]),
+            "verdict" => {
+                let inbound = decode_inbound_logs(&body).unwrap();
+                assert_eq!(inbound.verdicts.len(), 1, "{id}");
+                let want = &case["verdict"];
+                assert_eq!(inbound.verdicts[0].id, want["id"].as_str().unwrap());
+                let token = match VerdictOutcome::try_from(inbound.verdicts[0].outcome) {
+                    Ok(VerdictOutcome::Satisfy) => "satisfy",
+                    Ok(VerdictOutcome::Violate) => "violate",
+                    Ok(VerdictOutcome::Inconclusive) => "inconclusive",
+                    _ => "",
+                };
+                assert_eq!(token, want["outcome"].as_str().unwrap(), "{id}");
+            }
+            "event_filter" => {
+                let inbound = decode_inbound_logs(&body).unwrap();
+                assert_eq!(inbound.filters.len(), 1, "{id}");
+                let want = &case["event_filter"];
+                assert_eq!(
+                    inbound.filters[0].epoch,
+                    Some(common::uint(&want["epoch"])),
+                    "{id}"
+                );
+                let ids: Vec<&str> = inbound.filters[0]
+                    .specifications
+                    .iter()
+                    .map(|s| s.specification_id.as_str())
+                    .collect();
+                let want_ids: Vec<&str> = want["specification_ids"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| s.as_str().unwrap())
+                    .collect();
+                assert_eq!(ids, want_ids, "{id}");
+            }
+            "decide_response" => {
+                let inbound = decode_inbound_logs(&body).unwrap();
+                assert_eq!(inbound.decisions.len(), 1, "{id}");
+                assert_eq!(
+                    inbound.decisions[0].request_id,
+                    case["decide_response"]["request_id"].as_str().unwrap()
+                );
+            }
+            other => panic!("unknown signal {other}"),
+        }
+    }
+}
+
+fn assert_completeness(id: &str, body: &[u8], want: &serde_json::Value) {
+    let (handle, signal) = decode_completeness(body).unwrap_or_else(|e| panic!("{id}: {e}"));
+    assert_eq!(handle, want["source_handle"].as_str().unwrap(), "{id}");
+    assert_eq!(
+        signal.sequence_epoch,
+        common::uint(&want["sequence_epoch"]),
+        "{id}"
+    );
+    assert_eq!(
+        signal.last_emitted,
+        Some(common::uint(&want["last_emitted"])),
+        "{id}"
+    );
+    assert_eq!(
+        signal.complete_through,
+        Some(common::uint(&want["complete_through"])),
+        "{id}"
+    );
+    assert_eq!(
+        signal.acknowledged_filter_epoch,
+        Some(common::uint(&want["acknowledged_filter_epoch"])),
+        "{id}"
+    );
+    let when = signal.producer_reported_at.as_ref().unwrap();
+    assert_eq!(
+        when.clock_domain_id,
+        want["clock_domain_id"].as_str().unwrap(),
+        "{id}"
+    );
+    assert_eq!(
+        to_i128(when.nanoseconds.as_ref().unwrap()).to_string(),
+        want["occurrence_ns"].as_str().unwrap(),
+        "{id}"
+    );
+    assert_eq!(
+        when.uncertainty_nanoseconds.to_string(),
+        want["uncertainty_nanoseconds"].as_str().unwrap(),
+        "{id}"
+    );
+    let activity = match SourceActivityState::try_from(signal.activity) {
+        Ok(SourceActivityState::Active) => "active",
+        Ok(SourceActivityState::IntentionallyIdle) => "idle",
+        _ => "",
+    };
+    assert_eq!(activity, want["activity"].as_str().unwrap(), "{id}");
+    // The encoder this SDK ships must reproduce the golden byte for byte.
+    assert_eq!(
+        encode_completeness(&signal, &handle).unwrap(),
+        body,
+        "{id}: encoder"
+    );
+}
