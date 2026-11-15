@@ -484,5 +484,6 @@ fn build_signal(
         acknowledged_filter_epoch: Some(ack),
         activity: activity as i32,
         activity_since: Some(unix_time(state.activity_since)),
+        ..Default::default()
     }
 }

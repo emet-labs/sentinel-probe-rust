@@ -119,6 +119,7 @@ fn cover(stack: &Stack) {
             acknowledged_filter_epoch: Some(1),
             activity: SourceActivityState::Active as i32,
             activity_since: Some(when),
+            ..Default::default()
         };
         let body = encode_completeness(&signal, handle).unwrap();
         let response = transport.post("/v1/logs", handle, &body).unwrap();
