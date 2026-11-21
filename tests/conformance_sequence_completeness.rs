@@ -164,6 +164,31 @@ fn assert_signal(
             "{at} {key}"
         );
     }
+    // Epoch-chain fields (wire fields 8-11): asserted only when the vector lists them.
+    // `sealed_at_ns` and `predecessor_epoch` are null when the field must be absent, and
+    // `superseded` false means absent.
+    if let Some(want) = want.get("attempted") {
+        assert_eq!(decoded.attempted, opt(want), "{at} attempted");
+    }
+    if let Some(want) = want.get("predecessor_epoch") {
+        assert_eq!(
+            decoded.predecessor_epoch,
+            opt(want),
+            "{at} predecessor_epoch"
+        );
+    }
+    if let Some(want) = want.get("sealed_at_ns") {
+        let sealed = decoded.sealed_at.as_ref().map(|t| {
+            assert_eq!(t.clock_domain_id, "unix", "{at} sealed_at clock domain");
+            assert_eq!(t.uncertainty_nanoseconds, 0, "{at} sealed_at uncertainty");
+            to_i128(t.nanoseconds.as_ref().unwrap())
+        });
+        assert_eq!(sealed, opt(want).map(i128::from), "{at} sealed_at");
+    }
+    if let Some(want) = want.get("superseded") {
+        let want = want.as_bool().unwrap();
+        assert_eq!(decoded.superseded, want.then_some(true), "{at} superseded");
+    }
     // The signal, re-encoded with the previous signal's report nanoseconds, is
     // byte-identical to the previous signal's encoding.
     let restates = world.previous.as_ref().is_some_and(|previous| {
@@ -260,7 +285,22 @@ fn report(world: &mut World, step: &serde_json::Value, at: &str, shutdown: bool)
 
 fn run_step(world: &mut World, step: &serde_json::Value, at: &str) {
     match step["op"].as_str().unwrap() {
+        "attempt" => world.sequence.note_attempt(),
+        // The Allocate half of a hook entry an earlier `attempt` step already counted.
+        "allocate_pending" => {
+            let want = &step["expect"];
+            assert_eq!(
+                world.sequence.allocate().unwrap(),
+                Slot {
+                    epoch: opt(&want["epoch"]).unwrap(),
+                    number: opt(&want["number"]).unwrap()
+                },
+                "{at}"
+            );
+        }
         "allocate" => {
+            // The hook counts its entry first (C1), then allocates.
+            world.sequence.note_attempt();
             let result = world.sequence.allocate();
             if let Some(code) = step["expect_error"].as_str() {
                 assert_eq!(result.unwrap_err().code.as_str(), code, "{at}");

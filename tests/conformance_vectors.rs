@@ -203,6 +203,28 @@ fn assert_completeness(id: &str, body: &[u8], want: &serde_json::Value) {
         _ => "",
     };
     assert_eq!(activity, want["activity"].as_str().unwrap(), "{id}");
+    // A key the case omits must be absent from the wire (the legacy encoding).
+    let optional_uint = |key: &str| want.get(key).map(common::uint);
+    assert_eq!(
+        signal.predecessor_epoch,
+        optional_uint("predecessor_epoch"),
+        "{id}"
+    );
+    assert_eq!(signal.attempted, optional_uint("attempted"), "{id}");
+    assert_eq!(
+        signal.superseded,
+        want.get("superseded").map(|v| v.as_bool().unwrap()),
+        "{id}"
+    );
+    assert_eq!(
+        signal
+            .sealed_at
+            .as_ref()
+            .map(|t| to_i128(t.nanoseconds.as_ref().unwrap()).to_string()),
+        want.get("sealed_at_ns")
+            .map(|v| v.as_str().unwrap().to_owned()),
+        "{id}"
+    );
     // The encoder this SDK ships must reproduce the golden byte for byte.
     assert_eq!(
         encode_completeness(&signal, &handle).unwrap(),

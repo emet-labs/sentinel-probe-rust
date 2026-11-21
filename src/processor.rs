@@ -274,6 +274,11 @@ impl ProbeSpanProcessor {
     }
 
     fn start(&self, span: &mut Span, cx: &Context) {
+        // C1: the hook entry is counted first, before the recording check, the host-reserved
+        // check and allocation.
+        if let Some(sequence) = &self.sequence {
+            sequence.note_attempt();
+        }
         // Not recording (sampled out): the span exports nothing, so it takes no slot.
         let Some(data) = span.exported_data() else {
             return;

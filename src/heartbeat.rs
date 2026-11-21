@@ -221,11 +221,7 @@ impl CompletenessHeartbeat {
             state: Mutex::new(State {
                 idle: false,
                 activity_since: started,
-                idle_mark: EpochDeclaration {
-                    epoch: 0,
-                    last_emitted: 0,
-                    complete_through: 0,
-                },
+                idle_mark: EpochDeclaration::default(),
                 last_reported_at: 0,
                 last_accepted: None,
                 ack_floor: HashMap::new(),
@@ -338,6 +334,7 @@ fn mark_of(declared: &SequenceDeclaration) -> EpochDeclaration {
         epoch: declared.current.epoch,
         last_emitted: declared.current.last_emitted,
         complete_through: 0,
+        ..EpochDeclaration::default()
     }
 }
 
@@ -349,16 +346,18 @@ fn report_once(shared: &Shared) -> Vec<CompletenessReport> {
         if state.stopped {
             return Vec::new();
         }
-        declared = shared.source.declare();
+        // The instant is fixed before the declaration so a sealing declaration's `sealed_at`
+        // is exactly its row's `producer_reported_at` (C2, C7).
+        let now = (shared.now)()
+            .max(state.last_reported_at)
+            .max(state.activity_since);
+        state.last_reported_at = now;
+        declared = shared.source.declare(now);
         ack = shared
             .filter_epoch
             .as_ref()
             .and_then(|epoch| epoch())
             .unwrap_or(0);
-        let now = (shared.now)()
-            .max(state.last_reported_at)
-            .max(state.activity_since);
-        state.last_reported_at = now;
         if state.idle && state.idle_mark != mark_of(&declared) {
             state.idle = false;
             state.activity_since = now;
@@ -484,6 +483,9 @@ fn build_signal(
         acknowledged_filter_epoch: Some(ack),
         activity: activity as i32,
         activity_since: Some(unix_time(state.activity_since)),
-        ..Default::default()
+        attempted: Some(declared.attempted),
+        predecessor_epoch: declared.predecessor_epoch,
+        sealed_at: declared.sealed_at.map(unix_time),
+        superseded: declared.superseded.then_some(true),
     }
 }

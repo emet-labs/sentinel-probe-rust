@@ -27,6 +27,13 @@ the duplicate-Event-id rule and the completeness rules are the ones in [`../READ
   processor on the provider, not a second tracing API. `on_start` allocates the Sequence slot and
   stamps the host-owned reserved keys; `on_end` queues the span. Neither can panic into the span
   path (`catch_unwind`), and neither blocks.
+- **Epoch chain.** Heartbeat rows carry wire fields 8-11 (ADR-0024 amendment,
+  `formal/wire-spec.md`): `attempted` (hook entries counted by `note_attempt()`, the first call
+  in `on_start`, before the recording check; it also performs the roll `allocate()` would),
+  `sealed_at`, `predecessor_epoch` and `superseded` (the previous epoch's re-send, with its
+  original values). `attempted` is not persisted across a crash, one allocator per source
+  identity, and `previous_epoch` sets `predecessor_epoch`. Like the Go SDK, `declare` takes the
+  heartbeat's `producer_reported_at` so `sealed_at` shares its clock.
 - **Blocking, threaded transport.** The exporter, the heartbeat and the receiver each own one
   `std::thread`; the HTTP client is `ureq` and the receiver is `tiny_http`. The SDK therefore
   needs no async runtime and works under any host runtime. The `http` feature adds a `Carrier` for
