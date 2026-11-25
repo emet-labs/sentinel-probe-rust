@@ -1,7 +1,9 @@
 //! Same-machine round trip against the real `sentinel-periphery` on 127.0.0.1: a `SagaShop`
 //! charge and a linked ship export through the Rust Probe, and the Verdict comes back to the
-//! SDK's log receiver. Skips when `SENTINEL_PERIPHERY_BIN` is unset; `just
-//! harness-probe-sdk-rust` builds the binary and sets it.
+//! SDK's log receiver. `just harness-probe-sdk-rust` and `just test` build the binary and set
+//! `SENTINEL_PERIPHERY_BIN`. When it is unset each test prints a line and returns, because libtest
+//! has no runtime skip; `just test` also sets `SENTINEL_REQUIRE_PERIPHERY_BIN=1`, which turns that
+//! silent return into a panic so a skipped round trip fails the gate (#478).
 
 mod common;
 
@@ -52,9 +54,17 @@ fn free_port() -> u16 {
 }
 
 fn start() -> Option<Stack> {
-    let bin = std::env::var("SENTINEL_PERIPHERY_BIN")
+    let Some(bin) = std::env::var("SENTINEL_PERIPHERY_BIN")
         .ok()
-        .filter(|b| !b.is_empty())?;
+        .filter(|b| !b.is_empty())
+    else {
+        assert!(
+            std::env::var("SENTINEL_REQUIRE_PERIPHERY_BIN").as_deref() != Ok("1"),
+            "SENTINEL_PERIPHERY_BIN is unset but SENTINEL_REQUIRE_PERIPHERY_BIN=1 requires the round trip"
+        );
+        eprintln!("SENTINEL_PERIPHERY_BIN is unset; harness-probe-sdk-rust builds sentinel-periphery and sets it");
+        return None;
+    };
     let verdicts = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&verdicts);
     let mut options = ReceiverOptions::new(Arc::new(FilterStore::default()));
@@ -213,7 +223,6 @@ fn export_span(
 #[test]
 fn a_charge_and_a_linked_ship_observe_a_verdict() {
     let Some(stack) = start() else {
-        eprintln!("SENTINEL_PERIPHERY_BIN is unset; harness-probe-sdk-rust builds sentinel-periphery and sets it");
         return;
     };
     cover(&stack);
