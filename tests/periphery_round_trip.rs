@@ -142,7 +142,8 @@ fn cover(stack: &Stack) {
 }
 
 fn bootstrap(stack: &Stack) {
-    let body = serde_json::json!({"observed_at": {"sentinel_clock_id": "sentinel", "nanoseconds": 1_700_000_000_000_000_000_i64}});
+    // Sentinel assigns the publication instant (#457).
+    let body = serde_json::json!({});
     let response = agent()
         .post(&format!("{}/v1/filters/bootstrap-cat1", stack.base))
         .header("content-type", "application/json")
