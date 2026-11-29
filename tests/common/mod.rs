@@ -63,6 +63,7 @@ pub struct Captured {
     pub path: String,
     pub source_handle: Option<String>,
     pub content_type: Option<String>,
+    pub authorization: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -95,9 +96,10 @@ impl Stub {
                         .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
                         .map(|h| h.value.as_str().to_owned())
                 };
-                let (source_handle, content_type) = (
+                let (source_handle, content_type, authorization) = (
                     header(&request, "x-sentinel-source-handle"),
                     header(&request, "content-type"),
+                    header(&request, "authorization"),
                 );
                 let mut body = Vec::new();
                 std::io::Read::read_to_end(request.as_reader(), &mut body).unwrap();
@@ -105,6 +107,7 @@ impl Stub {
                     path: request.url().to_owned(),
                     source_handle,
                     content_type,
+                    authorization,
                     body,
                 };
                 let (status, answer) = reply(&captured);

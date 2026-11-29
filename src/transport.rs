@@ -37,6 +37,8 @@ pub trait Transport: Send + Sync {
 pub struct HttpTransport {
     base: String,
     agent: ureq::Agent,
+    /// `Bearer <token>`; deliberately absent from `Debug`.
+    authorization: Option<String>,
 }
 
 impl fmt::Debug for HttpTransport {
@@ -74,7 +76,22 @@ impl HttpTransport {
         Ok(Self {
             base,
             agent: config.into(),
+            authorization: None,
         })
+    }
+
+    /// Presents `token` as `Authorization: Bearer` on every POST: the client credential
+    /// Sentinel requires when its operator configured API authentication
+    /// (`SENTINEL_API_TOKENS_FILE`, #457). Leave it unset for a loopback Sentinel without a
+    /// token file.
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal`] `invalid-bearer-token` when `token` is blank or not an RFC 6750
+    /// `b64token`. Neither the refusal nor this transport's `Debug` shows the token.
+    pub fn with_bearer_token(mut self, token: &str) -> Result<Self, Refusal> {
+        self.authorization = Some(crate::bearer::authorization(token)?);
+        Ok(self)
     }
 }
 
@@ -92,13 +109,15 @@ impl Transport for HttpTransport {
         body: &[u8],
     ) -> Result<TransportResponse, String> {
         let url = format!("{}{path}", self.base);
-        let mut response = self
+        let mut request = self
             .agent
             .post(&url)
             .header("content-type", PROTOBUF_MEDIA_TYPE)
-            .header(SOURCE_HANDLE_HEADER, source_handle)
-            .send(body)
-            .map_err(|e| e.to_string())?;
+            .header(SOURCE_HANDLE_HEADER, source_handle);
+        if let Some(authorization) = &self.authorization {
+            request = request.header("authorization", authorization);
+        }
+        let mut response = request.send(body).map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
         let retry_after = response
             .headers()
@@ -120,6 +139,15 @@ impl Transport for HttpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_never_shows_the_bearer_token() {
+        let transport = HttpTransport::new("http://127.0.0.1:1", Duration::from_secs(1))
+            .unwrap()
+            .with_bearer_token("probe-token")
+            .unwrap();
+        assert!(!format!("{transport:?}").contains("probe-token"));
+    }
 
     #[test]
     fn endpoint_must_be_http_or_https() {

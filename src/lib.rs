@@ -27,6 +27,7 @@
 //! rejected spans, and `complete_through` never passes a failed or in-flight slot.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod bearer;
 mod error;
 mod exporter;
 mod filter;

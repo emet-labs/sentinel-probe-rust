@@ -99,6 +99,7 @@ impl EventIds {
 pub struct ProbeSpanProcessorBuilder {
     endpoint: String,
     source_handle: String,
+    bearer_token: Option<String>,
     transport: Option<Arc<dyn Transport>>,
     sequence: Option<Arc<SequenceAllocator>>,
     filter_store: Option<Arc<FilterStore>>,
@@ -146,23 +147,48 @@ impl ProbeSpanProcessorBuilder {
         self
     }
 
-    /// Replaces the HTTP transport (tests, custom proxies).
+    /// The client credential this Probe presents as `Authorization: Bearer` when Sentinel
+    /// requires API authentication (`SENTINEL_API_TOKENS_FILE`, #457). Omit it for a loopback
+    /// Sentinel without a token file. A blank or non-`b64token` value is refused by
+    /// [`build`](Self::build), and so is a token beside a custom
+    /// [`transport`](Self::transport), which would never present it.
+    pub fn bearer_token(mut self, token: impl Into<String>) -> Self {
+        self.bearer_token = Some(token.into());
+        self
+    }
+
+    /// Replaces the HTTP transport (tests, custom proxies). A custom transport carries its
+    /// own credential, for example [`HttpTransport::with_bearer_token`].
     pub fn transport(mut self, transport: Arc<dyn Transport>) -> Self {
         self.transport = Some(transport);
         self
     }
 
     /// Builds the processor and starts its exporter thread.
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal`] for a blank source handle, a non-HTTP endpoint, an invalid bearer token,
+    /// or a bearer token beside a custom transport (`bearer-token-unused`).
     pub fn build(self) -> Result<ProbeSpanProcessor, Refusal> {
         if self.source_handle.trim().is_empty() {
             return Err(Refusal::new("missing-source-handle", ""));
         }
-        let transport = match self.transport {
-            Some(transport) => transport,
-            None => Arc::new(HttpTransport::new(
-                &self.endpoint,
-                self.options.request_timeout,
-            )?),
+        let transport = match (self.transport, self.bearer_token) {
+            (Some(_), Some(_)) => {
+                return Err(Refusal::new(
+                    "bearer-token-unused",
+                    "a custom transport never presents bearer_token",
+                ))
+            }
+            (Some(transport), None) => transport,
+            (None, token) => {
+                let mut http = HttpTransport::new(&self.endpoint, self.options.request_timeout)?;
+                if let Some(token) = token {
+                    http = http.with_bearer_token(&token)?;
+                }
+                Arc::new(http)
+            }
         };
         let exporter = AsyncExporter::new(
             transport,
@@ -251,6 +277,7 @@ impl ProbeSpanProcessor {
         ProbeSpanProcessorBuilder {
             endpoint: endpoint.into(),
             source_handle: source_handle.into(),
+            bearer_token: None,
             transport: None,
             sequence: None,
             filter_store: None,
