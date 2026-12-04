@@ -36,6 +36,34 @@ pub fn conformance(name: &str) -> serde_json::Value {
     .unwrap()
 }
 
+/// The executed-vector report (#489). With `SENTINEL_CONFORMANCE_REPORT_DIR` set, a conformance
+/// test writes `<dir>/rust/<suite kind>/<part>.json` once every case it lists has passed;
+/// `tools/check-probe-sdk-conformance.py --executed` counts the ids. Unset, nothing is written.
+pub fn write_report(suite_kind: &str, part: &str, format_version: &str, executed: &[String]) {
+    let Some(root) = std::env::var_os("SENTINEL_CONFORMANCE_REPORT_DIR").filter(|v| !v.is_empty())
+    else {
+        return;
+    };
+    assert!(
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+        "bad report part {part}"
+    );
+    let manifest = conformance("manifest-v1.json");
+    let body = serde_json::json!({
+        "manifest_version": manifest["format_version"],
+        "format_version": format_version,
+        "executed": executed,
+    });
+    let dir = PathBuf::from(root).join("rust").join(suite_kind);
+    std::fs::create_dir_all(&dir).unwrap();
+    let temporary = dir.join(format!(".{part}.{}.tmp", std::process::id()));
+    std::fs::write(&temporary, body.to_string()).unwrap();
+    std::fs::rename(&temporary, dir.join(format!("{part}.json"))).unwrap();
+}
+
 pub fn uint(value: &serde_json::Value) -> u64 {
     value
         .as_str()
@@ -46,7 +74,7 @@ pub fn uint(value: &serde_json::Value) -> u64 {
 
 pub fn suite(kind: &str) -> serde_json::Value {
     let manifest = conformance("manifest-v1.json");
-    assert_eq!(manifest["format_version"], "1.5.0");
+    assert_eq!(manifest["format_version"], "1.6.0");
     let entry = manifest["suites"]
         .as_array()
         .unwrap()

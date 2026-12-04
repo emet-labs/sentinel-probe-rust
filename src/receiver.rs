@@ -16,7 +16,7 @@ use crate::keys::{
     PAYLOAD_VERDICT,
 };
 use crate::model::{EventFilter, Verdict};
-use crate::probe::DecideResponse;
+use crate::probe::{DecideResponse, DecisionAction};
 use crate::proto::otlp_logs::opentelemetry::proto as lp;
 use crate::sequence::lock;
 
@@ -101,12 +101,28 @@ fn decode_decision(raw: &[u8], request_id: &str) -> Result<DecideResponse, Refus
     if request_id != decision.request_id {
         return Err(Refusal::new("request-id-mismatch", request_id));
     }
+    // An unspecified or unknown action means nothing to an enforcing caller, so the whole
+    // export is refused (ADR-0023: never a missing answer turned into a permit), as Sentinel's
+    // encoder and every other Probe SDK refuse it (#489).
+    specified_action(decision.action, "action")?;
+    for (index, specification) in decision.specifications.iter().enumerate() {
+        specified_action(specification.action, &format!("specification {index}"))?;
+    }
     Ok(decision)
+}
+
+fn specified_action(value: i32, place: &str) -> Result<(), Refusal> {
+    match DecisionAction::try_from(value) {
+        Ok(DecisionAction::Permit | DecisionAction::Deny | DecisionAction::Defer) => Ok(()),
+        Ok(DecisionAction::Unspecified) => Err(Refusal::new("unspecified-action", place)),
+        Err(_) => Err(Refusal::new("unknown-action", place)),
+    }
 }
 
 /// Decodes an uncompressed `ExportLogsServiceRequest` into Verdicts, Event Filters and
 /// decision answers. A non-bytes body, a payload type other than those three, any other
-/// `sentinel.*` attribute, or a malformed payload rejects the whole export and returns nothing.
+/// `sentinel.*` attribute, a malformed payload, or a decision answer whose action (aggregate or
+/// per-Specification) is unspecified or unknown rejects the whole export and returns nothing.
 pub fn decode_inbound_logs(body: &[u8]) -> Result<Inbound, Refusal> {
     let mut inbound = Inbound::default();
     if body.is_empty() {
@@ -325,6 +341,77 @@ fn handle(mut request: tiny_http::Request, options: &ReceiverOptions) {
                 }
             }
             let _ = request.respond(tiny_http::Response::empty(200));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::probe::SpecificationDecision;
+
+    fn decide_export(aggregate: DecisionAction, specification: i32) -> Vec<u8> {
+        let decision = DecideResponse {
+            request_id: "req-1".to_owned(),
+            action: i32::from(aggregate),
+            specifications: vec![SpecificationDecision {
+                specification_id: "spec".to_owned(),
+                action: specification,
+                ..SpecificationDecision::default()
+            }],
+        };
+        let text = |key: &str, value: &str| common::KeyValue {
+            key: key.to_owned(),
+            value: Some(common::AnyValue {
+                value: Some(common::any_value::Value::StringValue(value.to_owned())),
+            }),
+        };
+        lp::collector::logs::v1::ExportLogsServiceRequest {
+            resource_logs: vec![lp::logs::v1::ResourceLogs {
+                scope_logs: vec![lp::logs::v1::ScopeLogs {
+                    log_records: vec![lp::logs::v1::LogRecord {
+                        body: Some(common::AnyValue {
+                            value: Some(common::any_value::Value::BytesValue(
+                                decision.encode_to_vec(),
+                            )),
+                        }),
+                        attributes: vec![
+                            text(ATTRIBUTE_PAYLOAD_TYPE, PAYLOAD_DECIDE_RESPONSE),
+                            text(ATTRIBUTE_REQUEST_ID, "req-1"),
+                        ],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }
+        .encode_to_vec()
+    }
+
+    #[test]
+    fn a_specified_decision_decodes() {
+        let body = decide_export(DecisionAction::Deny, i32::from(DecisionAction::Permit));
+        let inbound = decode_inbound_logs(&body).expect("a specified decision decodes");
+        assert_eq!(inbound.decisions.len(), 1);
+    }
+
+    #[test]
+    fn an_unspecified_or_unknown_decision_action_rejects_the_export() {
+        let permit = i32::from(DecisionAction::Permit);
+        let cases = [
+            (DecisionAction::Unspecified, permit, "unspecified-action"),
+            (
+                DecisionAction::Permit,
+                i32::from(DecisionAction::Unspecified),
+                "unspecified-action",
+            ),
+            (DecisionAction::Permit, 9, "unknown-action"),
+        ];
+        for (aggregate, specification, code) in cases {
+            let refusal = decode_inbound_logs(&decide_export(aggregate, specification))
+                .expect_err("an action with no meaning is refused");
+            assert_eq!(refusal.code, code, "{aggregate:?} / {specification}");
         }
     }
 }

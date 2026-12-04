@@ -365,6 +365,7 @@ fn sequence_completeness_scenarios_drive_the_allocator_and_the_heartbeat() {
     assert_eq!(ids.len(), cases.len(), "case ids are unique");
     let scenarios: Vec<_> = cases.iter().filter(|c| c.get("steps").is_some()).collect();
     assert!(!scenarios.is_empty());
+    let mut executed = Vec::new();
     for case in scenarios {
         let mut world = start_world(&case["start"]);
         for (index, step) in case["steps"].as_array().unwrap().iter().enumerate() {
@@ -374,7 +375,9 @@ fn sequence_completeness_scenarios_drive_the_allocator_and_the_heartbeat() {
                 &format!("{} step {index} {}", case["id"], step["op"]),
             );
         }
+        executed.push(case["id"].as_str().unwrap().to_owned());
     }
+    common::write_report("sequence_completeness", "scenarios", "1.3.0", &executed);
 }
 
 #[test]
@@ -387,6 +390,7 @@ fn sequence_completeness_partial_success_cases_decode_rejected_spans() {
         .filter(|c| c.get("response_hex").is_some())
         .collect();
     assert!(!responses.is_empty());
+    let mut executed = Vec::new();
     for case in responses {
         let hex = case["response_hex"].as_str().unwrap();
         let body: Vec<u8> = (0..hex.len())
@@ -407,6 +411,13 @@ fn sequence_completeness_partial_success_cases_decode_rejected_spans() {
                 case["id"]
             );
         }
+        executed.push(case["id"].as_str().unwrap().to_owned());
     }
     assert_eq!(SequenceErrorCode::Overflow.as_str(), "sequence-overflow");
+    common::write_report(
+        "sequence_completeness",
+        "partial-success",
+        "1.3.0",
+        &executed,
+    );
 }

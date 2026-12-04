@@ -54,7 +54,8 @@ the duplicate-Event-id rule and the completeness rules are the ones in [`../READ
 
 No blocking enforcement: the Decide gate (ADR-0023 gate 2) and the `decision_wait` and
 `enforcement_gate` conformance suites are not implemented. Pushed `DecideResponse` logs are decoded
-and handed to an optional callback. No OTLP/gRPC, JSON or gzip.
+and handed to an optional callback; one with an unspecified or unknown action is refused with
+400 and never reaches it, as in every other Probe SDK. No OTLP/gRPC, JSON or gzip.
 
 ## Development
 

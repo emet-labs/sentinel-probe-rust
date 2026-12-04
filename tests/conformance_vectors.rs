@@ -7,6 +7,7 @@ mod common;
 use sentinel_probe_sdk::model::{
     EventMatch, ProducerEvent, SourceActivityState, SpecificationFilter, VerdictOutcome,
 };
+use sentinel_probe_sdk::probe::DecisionAction;
 use sentinel_probe_sdk::{
     decode_completeness, decode_inbound_logs, decode_trace_export, encode_completeness, from_i128,
     selects, to_i128,
@@ -16,6 +17,7 @@ use sentinel_probe_sdk::{
 fn spec_match_vectors() {
     let doc = common::suite("spec_match");
     assert_eq!(doc["format_version"], "1.0.0");
+    let mut executed = Vec::new();
     for case in doc["cases"].as_array().unwrap() {
         let filter = &case["specification_filter"];
         let spec = SpecificationFilter {
@@ -40,12 +42,15 @@ fn spec_match_vectors() {
             "{}",
             case["id"]
         );
+        executed.push(case["id"].as_str().unwrap().to_owned());
     }
+    common::write_report("spec_match", "vectors", "1.0.0", &executed);
 }
 
 #[test]
 fn int128_vectors() {
     let doc = common::suite("int128");
+    let mut executed = Vec::new();
     for case in doc["cases"].as_array().unwrap() {
         let value: i128 = case["value"].as_str().unwrap().parse().unwrap();
         let wire = from_i128(value);
@@ -62,7 +67,14 @@ fn int128_vectors() {
             case["id"]
         );
         assert_eq!(to_i128(&wire), value, "{}", case["id"]);
+        executed.push(case["id"].as_str().unwrap().to_owned());
     }
+    common::write_report(
+        "int128",
+        "vectors",
+        doc["format_version"].as_str().unwrap(),
+        &executed,
+    );
 }
 
 fn golden(path: &str) -> Vec<u8> {
@@ -73,7 +85,8 @@ fn golden(path: &str) -> Vec<u8> {
 #[test]
 fn otlp_signal_vectors() {
     let doc = common::suite("otlp_signal");
-    assert_eq!(doc["format_version"], "1.1.0");
+    assert_eq!(doc["format_version"], "1.6.0");
+    let mut executed = Vec::new();
     for case in doc["cases"].as_array().unwrap() {
         let id = case["id"].as_str().unwrap();
         let body = golden(case["path"].as_str().unwrap());
@@ -82,6 +95,7 @@ fn otlp_signal_vectors() {
                 let decoded = decode_trace_export(&body);
                 if case["reject"].as_bool() == Some(true) {
                     assert!(decoded.is_err(), "{id}: golden reject was accepted");
+                    executed.push(id.to_owned());
                     continue;
                 }
                 let events = decoded.unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -145,16 +159,59 @@ fn otlp_signal_vectors() {
                     .collect();
                 assert_eq!(ids, want_ids, "{id}");
             }
-            "decide_response" => {
-                let inbound = decode_inbound_logs(&body).unwrap();
-                assert_eq!(inbound.decisions.len(), 1, "{id}");
-                assert_eq!(
-                    inbound.decisions[0].request_id,
-                    case["decide_response"]["request_id"].as_str().unwrap()
-                );
-            }
+            "decide_response" => assert_decision(id, &body, case),
             other => panic!("unknown signal {other}"),
         }
+        executed.push(id.to_owned());
+    }
+    common::write_report("otlp_signal", "vectors", "1.6.0", &executed);
+}
+
+/// A rejected row must be refused (#489); any other row must decode to its request id, aggregate
+/// action and per-Specification records.
+fn assert_decision(id: &str, body: &[u8], case: &serde_json::Value) {
+    if case["reject"].as_bool() == Some(true) {
+        // An unspecified action rejects the whole export.
+        let refusal =
+            decode_inbound_logs(body).expect_err(&format!("{id}: golden reject was accepted"));
+        assert_eq!(refusal.code, "unspecified-action", "{id}");
+        return;
+    }
+    let inbound = decode_inbound_logs(body).unwrap();
+    assert_eq!(inbound.decisions.len(), 1, "{id}");
+    let want = &case["decide_response"];
+    let decision = &inbound.decisions[0];
+    assert_eq!(
+        decision.request_id,
+        want["request_id"].as_str().unwrap(),
+        "{id}"
+    );
+    assert_eq!(
+        action_token(decision.action),
+        want["action"].as_str().unwrap(),
+        "{id}"
+    );
+    let got: Vec<(&str, &str)> = decision
+        .specifications
+        .iter()
+        .map(|s| (s.specification_id.as_str(), action_token(s.action)))
+        .collect();
+    let wanted: Vec<(&str, &str)> = want["specifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["action"].as_str().unwrap()))
+        .collect();
+    assert_eq!(got, wanted, "{id}");
+}
+
+fn action_token(action: i32) -> &'static str {
+    match DecisionAction::try_from(action) {
+        Ok(DecisionAction::Permit) => "permit",
+        Ok(DecisionAction::Deny) => "deny",
+        Ok(DecisionAction::Defer) => "defer",
+        Ok(DecisionAction::Unspecified) => "unspecified",
+        Err(_) => "",
     }
 }
 

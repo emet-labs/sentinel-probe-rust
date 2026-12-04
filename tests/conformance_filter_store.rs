@@ -27,6 +27,7 @@ fn filter_store_vectors_replay_the_production_store() {
     assert_eq!(doc["format_version"], "1.2.0");
     let cases = doc["cases"].as_array().unwrap();
     assert!(!cases.is_empty());
+    let mut executed = Vec::new();
     for case in cases {
         let store = FilterStore::new(case["initial"].as_object().map(|_| build(&case["initial"])));
         for (index, step) in case["steps"].as_array().unwrap().iter().enumerate() {
@@ -70,5 +71,7 @@ fn filter_store_vectors_replay_the_production_store() {
                 other => panic!("unknown op {other}"),
             }
         }
+        executed.push(case["id"].as_str().unwrap().to_owned());
     }
+    common::write_report("filter_store", "vectors", "1.2.0", &executed);
 }
