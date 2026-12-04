@@ -46,7 +46,7 @@ pub fn uint(value: &serde_json::Value) -> u64 {
 
 pub fn suite(kind: &str) -> serde_json::Value {
     let manifest = conformance("manifest-v1.json");
-    assert_eq!(manifest["format_version"], "1.4.0");
+    assert_eq!(manifest["format_version"], "1.5.0");
     let entry = manifest["suites"]
         .as_array()
         .unwrap()
