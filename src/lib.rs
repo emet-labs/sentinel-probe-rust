@@ -28,6 +28,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod bearer;
+mod epoch_state;
 mod error;
 mod exporter;
 mod filter;
@@ -45,6 +46,7 @@ mod sequence;
 mod transport;
 mod wire;
 
+pub use epoch_state::{save_sealed_epoch, take_sealed_epoch};
 pub use error::Refusal;
 pub use exporter::{AsyncExporter, ExportError, ExportErrorKind, ExporterOptions, ExporterStats};
 pub use filter::{apply_filter, selects};
